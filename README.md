@@ -39,7 +39,7 @@ python manage.py check
 python manage.py geocode_stations
 python manage.py runserver
 ```
-The geocoding command creates `data/fuel-prices-geocoded.csv`. It does not modify the original CSV. For the full dataset, batch processing may take time; the command displays each Geoapify job ID and saves progress beside the output CSV. If polling is interrupted or times out, rerun `python manage.py geocode_stations` to resume the saved job without submitting that batch again. Keep the `.progress.json` file until the command completes successfully.
+The geocoding command writes `data/fuel-prices-geocoded.csv` and stores its address-to-coordinate results in `data/fuel-prices-geocoded.csv.progress.json`. The API reads station prices and details from the original CSV and coordinates from this JSON file. The JSON is retained after geocoding so the API can continue to use it; if polling is interrupted or times out, rerun `python manage.py geocode_stations` to resume the saved job without submitting that batch again. The original source CSV is never modified.
 
 Open the demo UI: http://127.0.0.1:8000/
 

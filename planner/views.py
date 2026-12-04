@@ -40,7 +40,10 @@ def plan_route(request):
         route = get_driving_route(start_point, finish_point)
         logger.info("Driving route received: distance_miles=%.2f", route["distance_miles"])
         logger.info("Loading fuel station data")
-        stations = load_fuel_stations(settings.GEOCODED_FUEL_PRICE_CSV)
+        stations = load_fuel_stations(
+            settings.FUEL_PRICE_CSV,
+            settings.GEOCODED_FUEL_PRICE_JSON,
+        )
         logger.info("Fuel station data loaded: count=%s", len(stations))
         logger.info("Calculating fuel-stop plan")
         plan = optimize_fuel_stops(

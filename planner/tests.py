@@ -44,6 +44,67 @@ class PlanRouteUrlTests(SimpleTestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json(), {"error": "start_location is required."})
 
+    def test_plan_route_loads_station_coordinates_from_checkpoint_json(self):
+        with TemporaryDirectory() as directory:
+            source_csv = Path(directory) / "fuel-prices.csv"
+            source_csv.write_text(
+                "OPIS Truckstop ID,Truckstop Name,Address,City,State,Retail Price\n"
+                "1,Origin Station,123 Main St,Springfield,IL,3.50\n",
+                encoding="utf-8",
+            )
+            geocoding_json = Path(directory) / "fuel-prices-geocoded.csv.progress.json"
+            geocoding_json.write_text(
+                json.dumps(
+                    {
+                        "results": {
+                            "Origin Station, 123 Main St, Springfield, IL, USA": {
+                                "lat": 40,
+                                "lon": -90,
+                                "status": "matched",
+                                "match": "123 Main St, Springfield, IL",
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (
+                override_settings(
+                    FUEL_PRICE_CSV=source_csv,
+                    GEOCODED_FUEL_PRICE_JSON=geocoding_json,
+                ),
+                patch(
+                    "planner.views.geocode_us_location",
+                    return_value={
+                        "label": "Springfield, IL",
+                        "latitude": 40,
+                        "longitude": -90,
+                    },
+                ),
+                patch(
+                    "planner.views.get_driving_route",
+                    return_value={
+                        "distance_miles": 10,
+                        "duration_minutes": 15,
+                        "geometry": {
+                            "type": "LineString",
+                            "coordinates": [[-90, 40], [-89.8, 40]],
+                        },
+                    },
+                ),
+            ):
+                response = self.client.post(
+                    "/api/v1/plan",
+                    data={
+                        "start_location": "Springfield, IL",
+                        "finish_location": "Springfield, IL",
+                    },
+                    content_type="application/json",
+                )
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(response.json()["fuel_plan"]["geocoded_station_count"], 1)
+
 
 class GeocodeStationsCommandTests(SimpleTestCase):
     source_csv = (
@@ -112,7 +173,10 @@ class GeocodeStationsCommandTests(SimpleTestCase):
             self.assertEqual(get.call_count, 2)
             self.assertIn("Geoapify job ID for batch 1: sample-job", stdout.getvalue())
             self.assertIn("Could not reach Geoapify", stderr.getvalue())
-            self.assertFalse(Path(str(output) + ".progress.json").exists())
+            checkpoint_path = Path(str(output) + ".progress.json")
+            self.assertTrue(checkpoint_path.exists())
+            checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            self.assertEqual(checkpoint["results"][self.geocode_result[0]["query"]["text"]]["status"], "matched")
             with output.open(encoding="utf-8-sig", newline="") as output_file:
                 row = next(csv.DictReader(output_file))
             self.assertEqual(row["Geocode Status"], "matched")
@@ -156,4 +220,6 @@ class GeocodeStationsCommandTests(SimpleTestCase):
 
             post.assert_not_called()
             self.assertIn("Resuming Geoapify job saved-job", stdout.getvalue())
-            self.assertFalse(checkpoint_path.exists())
+            self.assertTrue(checkpoint_path.exists())
+            checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            self.assertEqual(checkpoint["results"][self.geocode_result[0]["query"]["text"]]["status"], "matched")

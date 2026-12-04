@@ -9,21 +9,11 @@ import requests
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
+from planner.services.fuel import station_geocoding_query
 
 logger = logging.getLogger(__name__)
 POLL_TIMEOUT = (10, 30)
 MAX_RETRY_DELAY_SECONDS = 60
-
-
-def _query_for_row(row):
-    parts = [
-        row.get("Truckstop Name", ""),
-        row.get("Address", ""),
-        row.get("City", ""),
-        row.get("State", ""),
-        "USA",
-    ]
-    return ", ".join(part for part in parts if part and part.strip())
 
 
 class Command(BaseCommand):
@@ -71,7 +61,7 @@ class Command(BaseCommand):
 
         query_to_rows = {}
         for index, row in enumerate(rows):
-            query_to_rows.setdefault(_query_for_row(row), []).append(index)
+            query_to_rows.setdefault(station_geocoding_query(row), []).append(index)
         queries = list(query_to_rows)
         self.stdout.write(f"{len(rows)} source rows; {len(queries)} unique address queries.")
         logger.info("Prepared unique station queries: count=%s", len(queries))
@@ -153,7 +143,6 @@ class Command(BaseCommand):
             )
 
         matched = self._write_output(output, rows, fields, results)
-        checkpoint_path.unlink(missing_ok=True)
         self.stdout.write(
             self.style.SUCCESS(
                 f"Wrote {output} — {matched}/{len(rows)} rows geocoded. "
@@ -387,7 +376,7 @@ class Command(BaseCommand):
             writer = csv.DictWriter(output_file, fieldnames=output_fields)
             writer.writeheader()
             for row in rows:
-                geo = results.get(_query_for_row(row), {})
+                geo = results.get(station_geocoding_query(row), {})
                 output_row = dict(row)
                 output_row.update(
                     {

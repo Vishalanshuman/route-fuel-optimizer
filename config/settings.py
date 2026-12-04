@@ -45,6 +45,10 @@ REST_FRAMEWORK = {
 }
 FUEL_PRICE_CSV = BASE_DIR / os.getenv("FUEL_PRICE_CSV", "data/fuel-prices-for-be-assessment.csv")
 GEOCODED_FUEL_PRICE_CSV = BASE_DIR / os.getenv("GEOCODED_FUEL_PRICE_CSV", "data/fuel-prices-geocoded.csv")
+GEOCODED_FUEL_PRICE_JSON = BASE_DIR / os.getenv(
+    "GEOCODED_FUEL_PRICE_JSON",
+    "data/fuel-prices-geocoded.csv.progress.json",
+)
 GEOAPIFY_API_KEY = os.getenv("GEOAPIFY_API_KEY", "").strip()
 GEOAPIFY_BATCH_URL = "https://api.geoapify.com/v1/batch/geocode/search"
 GEOCODE_BATCH_SIZE = 1000

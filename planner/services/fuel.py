@@ -1,7 +1,11 @@
-import csv, logging, math
+import csv
+import json
+import logging
+import math
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+
 
 def _get(row, *names):
     data = {str(k).strip().lower(): v for k, v in row.items()}
@@ -10,32 +14,83 @@ def _get(row, *names):
         if value is not None and str(value).strip() != "": return str(value).strip()
     return ""
 
-def load_fuel_stations(csv_path: Path) -> list[dict]:
-    path = Path(csv_path)
-    if not path.exists():
-        logger.error("Geocoded fuel station file is missing: %s", path)
-        raise ValueError(f"Geocoded fuel CSV not found: {path}. Run: python manage.py geocode_stations")
-    logger.info("Reading fuel stations from %s", path)
-    stations=[]
-    with path.open('r', encoding='utf-8-sig', newline='') as f:
-        reader=csv.DictReader(f)
+
+def station_geocoding_query(row):
+    parts = [
+        row.get("Truckstop Name", ""),
+        row.get("Address", ""),
+        row.get("City", ""),
+        row.get("State", ""),
+        "USA",
+    ]
+    return ", ".join(part for part in parts if part and part.strip())
+
+
+def load_fuel_stations(csv_path: Path, geocoding_json_path: Path) -> list[dict]:
+    csv_path = Path(csv_path)
+    geocoding_json_path = Path(geocoding_json_path)
+    if not csv_path.exists():
+        logger.error("Fuel station CSV is missing: %s", csv_path)
+        raise ValueError(f"Fuel station CSV not found: {csv_path}")
+    if not geocoding_json_path.exists():
+        logger.error("Geocoding results JSON is missing: %s", geocoding_json_path)
+        raise ValueError(f"Geocoding results JSON not found: {geocoding_json_path}")
+
+    try:
+        with geocoding_json_path.open("r", encoding="utf-8") as json_file:
+            checkpoint = json.load(json_file)
+    except (OSError, ValueError) as exc:
+        logger.error("Could not read geocoding results JSON: %s", geocoding_json_path)
+        raise ValueError(f"Could not read geocoding results JSON: {geocoding_json_path}") from exc
+
+    geocoding_results = checkpoint.get("results") if isinstance(checkpoint, dict) else None
+    if not isinstance(geocoding_results, dict):
+        raise ValueError(
+            f"Geocoding results JSON has no valid results mapping: {geocoding_json_path}"
+        )
+
+    logger.info("Reading fuel station data from %s", csv_path)
+    logger.info("Reading geocoding coordinates from %s", geocoding_json_path)
+    stations = []
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
         for row in reader:
             try:
-                lat=float(_get(row,'Latitude','latitude')); lon=float(_get(row,'Longitude','longitude'))
-                price=float(_get(row,'Retail Price','price_per_gallon').replace('$','').replace(',',''))
-                if not (-90 <= lat <= 90 and -180 <= lon <= 180 and price > 0): continue
+                geo = geocoding_results.get(station_geocoding_query(row))
+                if not isinstance(geo, dict) or geo.get("status") != "matched":
+                    continue
+                lat = float(geo["lat"])
+                lon = float(geo["lon"])
+                price = float(
+                    _get(row, "Retail Price", "price_per_gallon")
+                    .replace("$", "")
+                    .replace(",", "")
+                )
+                if not (-90 <= lat <= 90 and -180 <= lon <= 180 and price > 0):
+                    continue
                 stations.append({
-                    'id':_get(row,'OPIS Truckstop ID','station_id'),
-                    'name':_get(row,'Truckstop Name','station_name','name') or 'Fuel station',
-                    'latitude':lat,'longitude':lon,'price_per_gallon':price,
-                    'address':_get(row,'Address','address'),'city':_get(row,'City','city'),
-                    'state':_get(row,'State','state'),
-                    'formatted_address':_get(row,'Geocode Match','formatted'),
+                    "id": _get(row, "OPIS Truckstop ID", "station_id"),
+                    "name": _get(row, "Truckstop Name", "station_name", "name") or "Fuel station",
+                    "latitude": lat,
+                    "longitude": lon,
+                    "price_per_gallon": price,
+                    "address": _get(row, "Address", "address"),
+                    "city": _get(row, "City", "city"),
+                    "state": _get(row, "State", "state"),
+                    "formatted_address": geo.get("match", ""),
                 })
-            except (TypeError,ValueError): continue
+            except (KeyError, TypeError, ValueError):
+                continue
     if not stations:
-        logger.error("No valid geocoded fuel stations were found in %s", path)
-        raise ValueError('No geocoded stations found. Run `python manage.py geocode_stations` and check the Geoapify key and generated CSV.')
+        logger.error(
+            "No valid geocoded fuel stations found in CSV=%s using JSON=%s",
+            csv_path,
+            geocoding_json_path,
+        )
+        raise ValueError(
+            "No geocoded stations found in the results JSON. "
+            "Run `python manage.py geocode_stations` and check geocoding coverage."
+        )
     logger.info("Finished reading fuel stations: valid_count=%s", len(stations))
     return stations
 
