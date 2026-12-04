@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Route & Fuel Optimizer</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    body{font-family:Arial,sans-serif;margin:0;background:#f5f7fb;color:#172033}
+    main{max-width:1100px;margin:32px auto;padding:0 18px}
+    .panel{background:white;padding:22px;border-radius:14px;box-shadow:0 3px 18px #16213e12}
+    form{display:flex;gap:12px;flex-wrap:wrap} input{padding:12px;border:1px solid #ccd3df;border-radius:8px;flex:1;min-width:220px}
+    button{background:#175cd3;color:white;border:0;border-radius:8px;padding:12px 20px;cursor:pointer}
+    #map{height:480px;margin-top:18px;border-radius:12px}
+    pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#101828;color:#e6edf7;padding:16px;border-radius:10px}
+    .muted{color:#667085}.error{color:#b42318}
+  </style>
+</head>
+<body>
+<main>
+  <div class="panel">
+    <h1>Route & Fuel Optimizer</h1>
+    <p class="muted">Enter two US locations. The API calculates a driving route and estimates economical fuel stops.</p>
+    <form id="route-form">
+      <input id="start" placeholder="Start (e.g. New York, NY)" required>
+      <input id="finish" placeholder="Destination (e.g. Miami, FL)" required>
+      <button type="submit">Plan route</button>
+    </form>
+    <p id="status" class="muted"></p>
+    <div id="summary"></div>
+    <div id="map"></div>
+    <h3>API response</h3>
+    <pre id="output">Submit locations to see the response.</pre>
+    <p class="muted">Map data © OpenStreetMap contributors. Routing by OSRM. Fuel data is supplied locally by CSV.</p>
+  </div>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const map = L.map('map').setView([39.5,-98.35], 4);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
+}).addTo(map);
+let drawn = null;
+document.getElementById('route-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const status = document.getElementById('status');
+  const output = document.getElementById('output');
+  status.textContent = 'Calculating route...';
+  output.textContent = '';
+  try {
+    const response = await fetch('/api/v1/plan/', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({
+        start_location: document.getElementById('start').value,
+        finish_location: document.getElementById('finish').value
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'Request failed');
+    output.textContent = JSON.stringify(data, null, 2);
+    const route = data.route.geometry.coordinates.map(([lon,lat]) => [lat,lon]);
+    if (drawn) map.removeLayer(drawn);
+    drawn = L.polyline(route, {color:'#175cd3', weight:5}).addTo(map);
+    const markers = [];
+    L.marker(route[0]).addTo(map).bindPopup('Start: ' + data.start.label);
+    L.marker(route[route.length-1]).addTo(map).bindPopup('Destination: ' + data.finish.label);
+    data.fuel_plan.selected_stops.forEach((s) => {
+      const marker = L.marker([s.latitude,s.longitude]).addTo(map);
+      marker.bindPopup(`<b>${s.station_name}</b><br>$${s.price_per_gallon.toFixed(2)}/gallon<br>Route mile ${s.route_distance_mile}`);
+      markers.push(marker);
+    });
+    map.fitBounds(drawn.getBounds(), {padding:[25,25]});
+    document.getElementById('summary').innerHTML =
+      `<h3>${data.route.distance_miles} miles · $${data.fuel_plan.estimated_total_fuel_cost_usd} estimated fuel cost</h3>
+       <p>${data.fuel_plan.selected_stops.length} selected fuel stops · ${data.fuel_plan.total_fuel_gallons} gallons</p>`;
+    status.textContent = 'Route calculated successfully.';
+  } catch (error) {
+    status.innerHTML = '<span class="error"></span>';
+    status.querySelector('span').textContent = error.message;
+    output.textContent = error.message;
+  }
+});
+</script>
+</body>
+</html>
