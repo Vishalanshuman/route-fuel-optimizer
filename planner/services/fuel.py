@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
+_station_data_cache: dict[tuple[str, int, int, str, int, int], list[dict]] = {}
 
 
 def _get(row, *names):
@@ -36,6 +37,27 @@ def load_fuel_stations(csv_path: Path, geocoding_json_path: Path) -> list[dict]:
         logger.error("Geocoding results JSON is missing: %s", geocoding_json_path)
         raise ValueError(f"Geocoding results JSON not found: {geocoding_json_path}")
 
+    csv_stat = csv_path.stat()
+    json_stat = geocoding_json_path.stat()
+    cache_key = (
+        str(csv_path),
+        csv_stat.st_mtime_ns,
+        csv_stat.st_size,
+        str(geocoding_json_path),
+        json_stat.st_mtime_ns,
+        json_stat.st_size,
+    )
+    cached_stations = _station_data_cache.get(cache_key)
+    if cached_stations is not None:
+        return cached_stations
+
+    stations = _read_fuel_stations(csv_path, geocoding_json_path)
+    _station_data_cache.clear()
+    _station_data_cache[cache_key] = stations
+    return stations
+
+
+def _read_fuel_stations(csv_path: Path, geocoding_json_path: Path) -> list[dict]:
     try:
         with geocoding_json_path.open("r", encoding="utf-8") as json_file:
             checkpoint = json.load(json_file)
@@ -94,25 +116,83 @@ def load_fuel_stations(csv_path: Path, geocoding_json_path: Path) -> list[dict]:
     logger.info("Finished reading fuel stations: valid_count=%s", len(stations))
     return stations
 
-def haversine_miles(lat1,lon1,lat2,lon2):
-    r=3958.7613; p1,p2=math.radians(lat1),math.radians(lat2); dp=math.radians(lat2-lat1); dl=math.radians(lon2-lon1)
-    a=math.sin(dp/2)**2+math.cos(p1)*math.cos(p2)*math.sin(dl/2)**2
-    return 2*r*math.asin(math.sqrt(a))
 
-def _project_point_to_route(lat,lon,coordinates):
-    cumulative=0.0; best=None
-    for i in range(len(coordinates)-1):
-        lon1,lat1=coordinates[i]; lon2,lat2=coordinates[i+1]
-        seg=haversine_miles(lat1,lon1,lat2,lon2)
-        if seg<=0: continue
-        mean=math.radians((lat1+lat2+lat)/3); xs=69.172*math.cos(mean); ys=69.0
-        ax,ay=(lon1-lon)*xs,(lat1-lat)*ys; bx,by=(lon2-lon)*xs,(lat2-lat)*ys
-        vx,vy=bx-ax,by-ay; den=vx*vx+vy*vy
-        t=0 if den==0 else max(0,min(1,-(ax*vx+ay*vy)/den))
-        off=math.hypot(ax+t*vx,ay+t*vy); candidate=(off,cumulative+t*seg)
-        if best is None or candidate[0]<best[0]: best=candidate
-        cumulative+=seg
-    return (best[1],best[0]) if best else (0,float('inf'))
+def haversine_miles(lat1, lon1, lat2, lon2):
+    r = 3958.7613
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def _prepare_route_segments(coordinates, latitude_margin, longitude_margin):
+    segments = []
+    cumulative = 0.0
+    for i in range(len(coordinates) - 1):
+        lon1, lat1 = coordinates[i]
+        lon2, lat2 = coordinates[i + 1]
+        length = haversine_miles(lat1, lon1, lat2, lon2)
+        if length <= 0:
+            continue
+        base_radians = math.radians((lat1 + lat2) / 3)
+        segments.append(
+            (
+                lon1,
+                lat1,
+                lon2,
+                lat2,
+                length,
+                cumulative,
+                math.cos(base_radians),
+                math.sin(base_radians),
+                min(lat1, lat2) - latitude_margin,
+                max(lat1, lat2) + latitude_margin,
+                min(lon1, lon2) - longitude_margin,
+                max(lon1, lon2) + longitude_margin,
+            )
+        )
+        cumulative += length
+    return segments
+
+
+def _project_point_to_route(lat, lon, segments):
+    best = None
+    station_radians = math.radians(lat / 3)
+    station_cos = math.cos(station_radians)
+    station_sin = math.sin(station_radians)
+    for (
+        lon1,
+        lat1,
+        lon2,
+        lat2,
+        length,
+        cumulative,
+        base_cos,
+        base_sin,
+        min_latitude,
+        max_latitude,
+        min_longitude,
+        max_longitude,
+    ) in segments:
+        if not min_latitude <= lat <= max_latitude:
+            continue
+        if not min_longitude <= lon <= max_longitude:
+            continue
+        mean_cos = base_cos * station_cos - base_sin * station_sin
+        xs, ys = 69.172 * mean_cos, 69.0
+        ax, ay = (lon1 - lon) * xs, (lat1 - lat) * ys
+        bx, by = (lon2 - lon) * xs, (lat2 - lat) * ys
+        vx, vy = bx - ax, by - ay
+        denominator = vx * vx + vy * vy
+        t = 0 if denominator == 0 else max(
+            0, min(1, -(ax * vx + ay * vy) / denominator)
+        )
+        offset = math.hypot(ax + t * vx, ay + t * vy)
+        candidate = (offset, cumulative + t * length)
+        if best is None or candidate[0] < best[0]:
+            best = candidate
+    return (best[1], best[0]) if best else (0, float("inf"))
 
 def optimize_fuel_stops(route_geometry,total_distance_miles,stations,max_range_miles=500,mpg=10,corridor_miles=15):
     logger.info(
@@ -125,9 +205,41 @@ def optimize_fuel_stops(route_geometry,total_distance_miles,stations,max_range_m
     if mpg<=0 or max_range_miles<=0: raise ValueError('MPG and maximum range must be positive.')
     coords=route_geometry.get('coordinates',[])
     if len(coords)<2: raise ValueError('Routing API returned insufficient route geometry.')
+    route_latitudes = [coordinate[1] for coordinate in coords]
+    route_longitudes = [coordinate[0] for coordinate in coords]
+    latitude_margin = corridor_miles / 69.0
+    min_latitude = max(-90.0, min(route_latitudes) - latitude_margin)
+    max_latitude = min(90.0, max(route_latitudes) + latitude_margin)
+    if len(coords) > 1:
+        max_mean_latitude = max(
+            abs((lat1 + lat2 + station_latitude) / 3)
+            for (_, lat1), (_, lat2) in zip(coords, coords[1:])
+            for station_latitude in (min_latitude, max_latitude)
+        )
+        min_longitude_scale = 69.172 * math.cos(math.radians(max_mean_latitude))
+        longitude_margin = (
+            corridor_miles / min_longitude_scale
+            if min_longitude_scale > 0
+            else float("inf")
+        )
+    else:
+        longitude_margin = float("inf")
+    min_longitude = min(route_longitudes) - longitude_margin
+    max_longitude = max(route_longitudes) + longitude_margin
+    route_segments = _prepare_route_segments(
+        coords,
+        latitude_margin,
+        longitude_margin,
+    )
     candidates=[]
     for st in stations:
-        along,off=_project_point_to_route(st['latitude'],st['longitude'],coords)
+        if not min_latitude <= st["latitude"] <= max_latitude:
+            continue
+        if not min_longitude <= st["longitude"] <= max_longitude:
+            continue
+        along,off=_project_point_to_route(
+            st['latitude'], st['longitude'], route_segments
+        )
         if off<=corridor_miles and 0.1<along<total_distance_miles-0.1:
             candidates.append({**st,'route_mile':along,'off_route_miles':off})
     candidates.sort(key=lambda x:(x['route_mile'],x['price_per_gallon']))

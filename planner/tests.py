@@ -1,6 +1,7 @@
 import csv
 import hashlib
 import json
+import os
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,11 +11,16 @@ import requests
 from django.core.management import call_command
 from django.test import SimpleTestCase
 from django.test import override_settings
-from .services.fuel import haversine_miles, optimize_fuel_stops
+from .services.fuel import (
+    haversine_miles,
+    load_fuel_stations,
+    optimize_fuel_stops,
+)
 
 class FuelAlgorithmTests(SimpleTestCase):
     def test_haversine_same_point_is_zero(self):
         self.assertAlmostEqual(haversine_miles(40,-73,40,-73),0.0)
+
     def test_optimizer_selects_feasible_path(self):
         geometry={'type':'LineString','coordinates':[[-80,35],[-76,35]]}
         stations=[{'id':'1','name':'Origin','latitude':35,'longitude':-80,'price_per_gallon':3.2,'address':'','city':'','state':''},
@@ -22,6 +28,71 @@ class FuelAlgorithmTests(SimpleTestCase):
         result=optimize_fuel_stops(geometry,227,stations,500,10,15)
         self.assertGreater(result['total_fuel_gallons'],0)
         self.assertGreater(result['estimated_total_fuel_cost_usd'],0)
+
+    def test_optimizer_keeps_stations_inside_the_route_corridor_bounds(self):
+        geometry = {"type": "LineString", "coordinates": [[-80, 35], [-76, 35]]}
+        stations = [
+            {"id": "origin", "name": "Origin", "latitude": 35, "longitude": -80, "price_per_gallon": 3.5, "address": "", "city": "", "state": ""},
+            {"id": "near", "name": "Near route", "latitude": 35.2, "longitude": -78, "price_per_gallon": 3.0, "address": "", "city": "", "state": ""},
+            {"id": "far", "name": "Far from route", "latitude": 36, "longitude": -78, "price_per_gallon": 1.0, "address": "", "city": "", "state": ""},
+        ]
+
+        result = optimize_fuel_stops(
+            geometry,
+            227,
+            stations,
+            max_range_miles=150,
+            mpg=10,
+            corridor_miles=15,
+        )
+
+        self.assertEqual(
+            [stop["opis_truckstop_id"] for stop in result["selected_stops"]],
+            ["near"],
+        )
+
+
+class FuelStationLoadingTests(SimpleTestCase):
+    def test_station_cache_refreshes_when_geocoding_json_changes(self):
+        with TemporaryDirectory() as directory:
+            csv_path = Path(directory) / "stations.csv"
+            csv_path.write_text(
+                "OPIS Truckstop ID,Truckstop Name,Address,City,State,Retail Price\n"
+                "1,Station,123 Main St,Springfield,IL,3.50\n",
+                encoding="utf-8",
+            )
+            json_path = Path(directory) / "geocoding.json"
+            query = "Station, 123 Main St, Springfield, IL, USA"
+
+            def save_coordinates(latitude):
+                json_path.write_text(
+                    json.dumps(
+                        {
+                            "results": {
+                                query: {
+                                    "lat": latitude,
+                                    "lon": -90,
+                                    "status": "matched",
+                                }
+                            }
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            save_coordinates(40)
+            first = load_fuel_stations(csv_path, json_path)
+            previous_stat = json_path.stat()
+            save_coordinates(41)
+            os.utime(
+                json_path,
+                ns=(previous_stat.st_atime_ns, previous_stat.st_mtime_ns + 1_000_000_000),
+            )
+            refreshed = load_fuel_stations(csv_path, json_path)
+
+        self.assertEqual(first[0]["latitude"], 40)
+        self.assertEqual(refreshed[0]["latitude"], 41)
+
 
 class RequestLoggingTests(SimpleTestCase):
     def test_request_start_and_completion_are_logged(self):
