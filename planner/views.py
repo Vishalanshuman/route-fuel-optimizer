@@ -11,8 +11,10 @@ from .services.fuel import load_fuel_stations, optimize_fuel_stops
 logger = logging.getLogger(__name__)
 
 def home(request):
-    logger.info("Rendering home page")
-    return render(request, "index.html")
+    context = {
+        "geoapify_api_key": settings.GEOAPIFY_API_KEY,
+    }
+    return render(request, "index.html", context)
 
 @api_view(["GET"])
 def health(request):
